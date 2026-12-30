@@ -1,5 +1,7 @@
 # Voice Lead Qualifier — a multilingual sales agent on Sarvam AI
 
+**Built by Raut Vinay Eknath, IIT Kharagpur**
+
 Built for a home-interiors company. Interiors brands get thousands of "get a free quote" form leads.
 Most are never called in the first golden hour, sales reps burn time on people who are just browsing,
 and many customers would rather talk in Hindi, Tamil or Hinglish than English.

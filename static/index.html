@@ -400,7 +400,7 @@ function encodeWav(samples, rate){
 // ---------- leads table ----------
 async function loadLeads(){
   const rows = await (await fetch("/api/leads")).json();
-  const col = {Hot:"accent",Warm:"warm",Cold:"cold",Disqualified:"dq",Qualifying:"dq"};
+  const col = {Hot:"accent",Warm:"warm",Cold:"cold",Disqualified:"dq",Qualifying:"dq",Incomplete:"dq"};
   $("leadRows").innerHTML = rows.length ? rows.map(r=>{ const L=r.lead, c=col[r.score.tier]||"dq"; return `<tr>
     <td><b>${esc(L.name||"—")}</b><div class="small">${r.lead_id} · ${new Date(r.ended_at).toLocaleString()}</div></td>
     <td><span class="t" style="background:var(--${c}-soft);color:var(--${c})">${r.score.tier}</span><div class="small">${r.score.points}/100</div></td>

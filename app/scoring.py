@@ -153,6 +153,9 @@ def score_lead(lead: dict, final: bool = True) -> Score:
         if not final:
             s.tier = "Qualifying"
             s.next_action = "Agent is still collecting details."
+        elif s.completeness < 0.25:
+            s.tier = "Incomplete"
+            s.next_action = "Call ended before qualification — call back to complete it."
         else:
             s.reasons.append(f"only {round(s.completeness * 100)}% of details collected — verify on callback")
     return s
