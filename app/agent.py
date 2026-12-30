@@ -8,8 +8,8 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from . import config, scoring, store
-from .scoring import ENUMS
+from . import alerts, brief, config, scoring, store
+from .scoring import ENUMS, LIST_FIELDS, SIGNALS
 
 log = logging.getLogger("agent")
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -17,7 +17,8 @@ IST = timezone(timedelta(hours=5, minutes=30))
 LEAD_FIELDS = ["name", "city", "locality", "property_type", "bhk", "property_status",
                "scope", "budget_lakh", "start_timeline", "decision_maker", "style_preference",
                "consultation_mode", "consultation_slot", "callback_time", "not_interested",
-               "notes"]
+               "notes", *LIST_FIELDS]
+MAX_LIST_ITEMS = 5
 
 
 # ----------------------------------------------------------------------------- slots
@@ -63,6 +64,17 @@ how they'd like to meet: experience_centre visit, home_visit, or virtual. When t
 and set consultation_mode, confirm the slot in your reply, say a designer will WhatsApp them, then wrap up.
 If the customer's city is not serviceable, politely say we aren't there yet, offer to notify them, and end the call.
 
+LISTEN FOR BUYING SIGNALS in how the customer talks, and tag them in "signals" (only what their LAST message shows):
+urgent_need = time pressure ("possession next week", "need it fast", "jaldi chahiye")
+asked_buying_question = asks about EMI, payment, warranty, installation time, process or next steps
+engaged = gives detailed, willing answers | evasive = vague, one-word or dodging answers
+family_aligned = spouse/family already keen and on board
+competitor_comparing = mentions another interiors company or comparing quotes
+price_concern = worried it will be expensive, asks for discounts, budget feels tight
+just_browsing = only looking for ideas or prices, no plan yet
+Also record "objections" (their concerns, short, in English) and "customer_questions" (questions they asked, short, in English).
+Answer their questions briefly and honestly (no prices or dates you don't know), then continue qualifying.
+
 CURRENT KNOWN LEAD DETAILS (JSON): {lead}
 STILL MISSING: {missing}
 CITY SERVICEABLE: {serviceable}
@@ -85,6 +97,7 @@ start_timeline: {start_timeline}   (within_1m = within a month, 1_3m, 3_6m, 6m_p
 decision_maker: {decision_maker}
 consultation_mode: {consultation_mode}
 style_preference: string | callback_time: string | not_interested: boolean | notes: string (anything else useful for the designer)
+signals: list from {signal_names} | objections: list of short strings | customer_questions: list of short strings
 Use "end_call" only for your final goodbye turn."""
 
 
@@ -98,6 +111,7 @@ def build_system_prompt(lead: dict, slots: list[dict]) -> str:
         serviceable={True: "yes", False: "NO", None: "unknown yet"}[svc],
         slots="; ".join(f"{s['id']}={s['label']}" for s in slots),
         now=datetime.now(IST).strftime("%A %d %B %Y, %I:%M %p IST"),
+        signal_names=" | ".join(SIGNALS),
         **{k: " | ".join(v) for k, v in ENUMS.items()},
     )
 
@@ -146,8 +160,36 @@ def normalise(extracted: dict) -> dict:
             v = round(v, 2)
         elif k == "not_interested":
             v = v is True or str(v).lower() in {"true", "yes", "1"}
+        elif k in LIST_FIELDS:
+            items = v if isinstance(v, list) else [v]
+            if k == "signals":
+                items = [str(i).strip().lower().replace(" ", "_") for i in items]
+                dropped = [i for i in items if i not in SIGNALS]
+                if dropped:
+                    log.info("dropping unknown signals %r", dropped)
+                items = [i for i in items if i in SIGNALS]
+            else:
+                items = [str(i).strip()[:120] for i in items if str(i).strip()]
+            if not items:
+                continue
+            v = items
         out[k] = v
     return out
+
+
+def merge_updates(lead: dict, updates: dict) -> None:
+    """Scalar fields are overwritten; list fields accumulate across the call."""
+    for k, v in updates.items():
+        if k == "signals":
+            lead[k] = scoring.merge_signals(lead.get(k) or [], v)
+        elif k in LIST_FIELDS:
+            existing = list(lead.get(k) or [])
+            for item in v:
+                if item.lower() not in {e.lower() for e in existing}:
+                    existing.append(item)
+            lead[k] = existing[:MAX_LIST_ITEMS]
+        else:
+            lead[k] = v
 
 
 # ----------------------------------------------------------------------------- session
@@ -161,6 +203,7 @@ class Session:
     language: str = "en-IN"
     done: bool = False
     summary: str = ""
+    brief: dict | None = None
     lead_id: str | None = None
     started_at: str = field(default_factory=lambda: datetime.now(IST).isoformat())
 
@@ -168,7 +211,7 @@ class Session:
         sc = scoring.score_lead(self.lead, final=self.done)
         return {"session_id": self.id, "lead": self.lead, "score": sc.to_dict(),
                 "missing": scoring.missing_fields(self.lead), "done": self.done,
-                "summary": self.summary, "language": self.language,
+                "summary": self.summary, "brief": self.brief, "language": self.language,
                 "slots": self.slots}
 
 
@@ -183,6 +226,8 @@ class LeadAgent:
     def start(self, prefill: dict | None = None) -> tuple[Session, dict]:
         lead = {k: None for k in LEAD_FIELDS}
         lead["not_interested"] = False
+        for k in LIST_FIELDS:
+            lead[k] = []
         for k, v in (prefill or {}).items():
             if k in ("name", "city", "locality") and v:
                 lead[k] = str(v).strip()
@@ -218,7 +263,7 @@ class LeadAgent:
         data = parse_model_json(raw)
 
         updates = normalise(data.get("extracted") or {})
-        sess.lead.update(updates)
+        merge_updates(sess.lead, updates)
 
         action = (data.get("action") or "none").strip().lower()
         booking = None
@@ -255,11 +300,16 @@ class LeadAgent:
         sess.done = True
         sc = scoring.score_lead(sess.lead)
         sess.summary = self._summarise(sess, sc)
+        sess.brief = brief.build_brief(sess.lead, sc, sess.summary)
         sess.lead_id = store.save_lead({
             "session_id": sess.id, "started_at": sess.started_at,
             "ended_at": datetime.now(IST).isoformat(), "lead": sess.lead,
-            "score": sc.to_dict(), "summary": sess.summary, "transcript": sess.transcript,
+            "score": sc.to_dict(), "summary": sess.summary, "brief": sess.brief,
+            "transcript": sess.transcript,
         })
+        sess.brief["lead_id"] = sess.lead_id
+        if sc.tier == "Hot":
+            alerts.notify_hot_lead(sess.brief)
 
     def _summarise(self, sess: Session, sc) -> str:
         convo = "\n".join(f"{t['role'].upper()}: {t['text']}" for t in sess.transcript)
@@ -269,7 +319,8 @@ class LeadAgent:
                 f"Call transcript:\n{convo}\n\nExtracted lead: {json.dumps(sess.lead, ensure_ascii=False)}\n"
                 f"Lead score: {sc.tier} ({sc.points}/100).\n\n"
                 "Write a CRM note in at most 4 short lines: (1) who/what/where, (2) budget & timeline, "
-                "(3) objections or special requests, (4) recommended next step for the designer. Plain text, no markdown."},
+                "(3) buying signals, objections or special requests, (4) recommended next step for the designer. "
+                "Plain text, no markdown."},
         ]
         try:
             return self.brain.chat(prompt, model=config.SUMMARY_MODEL, max_tokens=1500,

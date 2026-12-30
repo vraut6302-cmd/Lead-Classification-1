@@ -15,6 +15,8 @@ from app.sarvam import SarvamClient
 @pytest.fixture(autouse=True)
 def tmp_leads(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "LEADS_FILE", tmp_path / "leads.jsonl")
+    monkeypatch.setattr(config, "ALERTS_FILE", tmp_path / "alerts.jsonl")
+    monkeypatch.setattr(config, "ALERT_WEBHOOK_URL", "")
 
 
 # ------------------------------------------------------------------ scoring
@@ -150,3 +152,80 @@ def test_tts_request_and_language_fallback():
     audio = make_client(h).speak("Hello", "as-IN")          # Assamese not in Bulbul v3 -> en-IN
     assert audio == "UklGRg=="
     assert seen["language_code"] == "en-IN" and seen["model"] == "bulbul:v3" and seen["speaker"] == "ritu"
+
+
+# ------------------------------------------------------------------ buying signals
+from app import alerts, brief, store
+from app.agent import merge_updates
+
+
+def borderline_lead(**kw):
+    # 15 city + 18 timeline + 14 budget + 11 scope + 3 status + 5 decision = 66 (Warm) before signals
+    base = dict(city="Pune", property_type="apartment", bhk=2, property_status="under_construction_later",
+                scope="kitchen_wardrobes", start_timeline="1_3m", budget_lakh=2.0, decision_maker="needs_consult")
+    base.update(kw)
+    return base
+
+
+def test_signals_can_lift_or_drop_a_borderline_lead():
+    assert scoring.score_lead(borderline_lead()).tier == "Warm"
+    hot = scoring.score_lead(borderline_lead(signals=["urgent_need", "asked_buying_question"]))
+    assert hot.tier == "Hot" and any("signal: urgent need" in r for r in hot.reasons)
+    cold = scoring.score_lead(borderline_lead(signals=["just_browsing", "price_concern", "evasive"]))
+    assert cold.tier == "Cold"
+
+
+def test_signal_effect_is_capped_and_caps_still_apply():
+    every_positive = [k for k, v in scoring.SIGNALS.items() if v[1]]           # +18 raw
+    s = scoring.score_lead(borderline_lead(signals=every_positive))
+    assert s.points == 66 + scoring.SIGNAL_CAP
+    # a lead that is only exploring stays Cold however positive the signals
+    s2 = scoring.score_lead(full_lead(start_timeline="exploring", signals=every_positive))
+    assert s2.tier == "Cold"
+
+
+def test_normalise_and_merge_list_fields():
+    upd = normalise({"signals": ["Urgent Need", "made_up_signal", "engaged"],
+                     "objections": "Too expensive", "customer_questions": ["", "Is there EMI?"]})
+    assert upd == {"signals": ["urgent_need", "engaged"], "objections": ["Too expensive"],
+                   "customer_questions": ["Is there EMI?"]}
+    lead = {"signals": ["engaged"], "objections": ["Too expensive"], "customer_questions": []}
+    merge_updates(lead, {"signals": ["evasive"], "objections": ["too expensive", "Comparing quotes"]})
+    assert lead["signals"] == ["evasive"]                                     # engaged/evasive are exclusive
+    assert lead["objections"] == ["Too expensive", "Comparing quotes"]       # accumulates, no duplicates
+
+
+def test_brief_gives_actionable_talking_points():
+    lead = borderline_lead(name="Karthik", signals=["price_concern", "competitor_comparing"],
+                           objections=["Worried about cost"], customer_questions=["do you offer emi"])
+    b = brief.build_brief(lead, scoring.score_lead(lead))
+    assert b["priority"] and b["profile"].startswith("2 BHK apartment in Pune")
+    tp = " ".join(b["talking_points"])
+    assert "EMI" in tp and "comparing" in tp.lower() and "“Do you offer emi?”" in tp
+    assert len(b["talking_points"]) <= 4
+    assert "Price concern" in brief.brief_text(b)
+
+
+def test_hot_call_produces_brief_alert_and_priority_order(monkeypatch):
+    posted = []
+    monkeypatch.setattr(config, "ALERT_WEBHOOK_URL", "https://hooks.example/test")
+    monkeypatch.setattr(alerts.httpx, "post",
+                        lambda url, json, timeout: posted.append(json) or httpx.Response(200, request=httpx.Request("POST", url)))
+    a = LeadAgent(MockBrain(), MockVoice())
+    s, _ = a.start({"name": "Ananya", "city": "Pune"})
+    for u in ["yes", "3 BHK apartment, got the keys and we need it fast", "full home", "within a month",
+              "8 lakh", "my husband and I will decide together", "do you offer EMI?", "first one", "thanks"]:
+        a.turn(s.id, u, "en-IN")
+    assert s.done and s.brief["tier"] == "Hot" and s.brief["lead_id"] == s.lead_id
+    assert {"urgent_need", "family_aligned", "asked_buying_question"} <= set(s.lead["signals"])
+    assert posted and "HOT lead" in posted[0]["text"]
+    assert config.ALERTS_FILE.exists()
+
+    # a second, cold call is listed after the hot one in the sales call list
+    s2, _ = a.start({"name": "Rohit", "city": "Pune"})
+    for u in ["ok", "2 BHK flat", "under construction", "just wardrobes", "just exploring", "1 lakh",
+              "myself", "not now, bye"]:
+        a.turn(s2.id, u, "en-IN")
+    order = [r["lead"]["name"] for r in store.list_leads(by_priority=True)]
+    assert order == ["Ananya", "Rohit"]
+    assert "Urgent need" in store.leads_csv()

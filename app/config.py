@@ -56,3 +56,7 @@ STT_KEYTERMS = [BRAND] + STT_KEYTERMS
 DATA_DIR = Path(os.getenv("DATA_DIR", ROOT / "data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 LEADS_FILE = DATA_DIR / "leads.jsonl"
+ALERTS_FILE = DATA_DIR / "alerts.jsonl"
+
+# Optional: post Hot-lead alerts to Slack (incoming webhook URL) or any endpoint accepting {"text": ...}
+ALERT_WEBHOOK_URL = os.getenv("ALERT_WEBHOOK_URL", "").strip()

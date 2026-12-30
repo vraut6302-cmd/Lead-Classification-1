@@ -82,6 +82,18 @@ input,select{width:100%;padding:10px 12px;border:1px solid var(--line);border-ra
 .next{margin-top:14px;padding:12px;border-radius:10px;background:var(--bg);font-size:14px}
 .booking{margin-top:12px;padding:12px;border-radius:10px;background:var(--ok-soft);color:var(--ok);font-weight:600;display:none}
 .summary{margin-top:12px;padding:12px;border-radius:10px;border:1px dashed var(--line);font-size:14px;white-space:pre-wrap;display:none}
+.sigs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px}
+.sig{font-size:12px;font-weight:600;padding:3px 10px;border-radius:99px;transition:background .6s}
+.sig.pos{background:var(--ok-soft);color:var(--ok)}
+.sig.neg{background:#f6dede;color:#9b2c2c}
+.brief{margin-top:14px;border:1px solid var(--line);border-radius:12px;padding:14px;display:none}
+.brief .bh{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:6px}
+.brief .bh b{font:600 17px Fraunces,serif}
+.brief .pri{font-size:12px;font-weight:600;padding:2px 8px;border-radius:6px;background:var(--accent-soft);color:var(--accent)}
+.brief h3{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:12px 0 4px}
+.brief ul{margin:0;padding-left:18px;font-size:14px}
+.brief p{margin:0;font-size:14px}
+.tp{margin:4px 0 0;padding-left:16px;font-size:12px;color:var(--ink)}
 /* leads */
 #leadsView{display:none;max-width:1240px;margin:0 auto;padding:20px 16px}
 table{width:100%;border-collapse:collapse;font-size:14px}
@@ -161,11 +173,13 @@ th{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;le
       </div>
     </div>
     <div class="fields" id="fields"></div>
+    <h2>Buying signals</h2>
+    <div class="sigs" id="sigs"><span class="small">None picked up yet</span></div>
     <h2>Why this score</h2>
     <ul class="reasons" id="reasons"><li>Waiting for the call…</li></ul>
     <div class="next" id="next">Next best action will appear here.</div>
     <div class="booking" id="booking"></div>
-    <div class="summary" id="summary"></div>
+    <div class="brief" id="brief"></div>
   </aside>
 </main>
 </div>
@@ -173,10 +187,10 @@ th{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;le
 <div id="leadsView">
   <div class="card">
     <div style="display:flex;align-items:center;margin-bottom:12px">
-      <h2 style="margin:0">Qualified leads</h2>
+      <div><h2 style="margin:0">Sales call list</h2><div class="small">Sorted by priority: Hot first, highest score first</div></div>
       <a class="btn ghost" style="margin-left:auto;text-decoration:none;font-size:13px" href="/api/leads.csv">Export CSV</a>
     </div>
-    <div style="overflow-x:auto"><table><thead><tr><th>Lead</th><th>Tier</th><th>Home</th><th>Scope · budget</th><th>Timeline</th><th>Consultation</th><th>CRM note</th></tr></thead><tbody id="leadRows"></tbody></table></div>
+    <div style="overflow-x:auto"><table><thead><tr><th>Lead</th><th>Tier</th><th>Home</th><th>Scope · budget · timeline</th><th>Buying signals</th><th>Consultation</th><th>Talking points</th></tr></thead><tbody id="leadRows"></tbody></table></div>
   </div>
 </div>
 
@@ -195,6 +209,13 @@ const PRETTY = {
   apartment:"Apartment", villa:"Villa", independent_house:"Independent house", other:"Other"
 };
 const fmt = (k,v) => v==null||v==="" ? "—" : k==="budget_lakh" ? `₹${v} lakh` : k==="bhk" ? `${v} BHK` : (PRETTY[v]||v);
+// Same vocabulary and polarity as app/scoring.py SIGNALS
+const SIGNALS = {
+  urgent_need:["Urgent need",1], asked_buying_question:["Asked buying questions",1], engaged:["Engaged, detailed answers",1],
+  family_aligned:["Family already on board",1], competitor_comparing:["Comparing with competitors",1],
+  price_concern:["Price concern",0], evasive:["Vague or evasive answers",0], just_browsing:["Just browsing",0],
+};
+const sigChips = list => (list||[]).filter(s=>SIGNALS[s]).map(s=>`<span class="sig ${SIGNALS[s][1]?"pos":"neg"}">${SIGNALS[s][1]?"▲":"▼"} ${SIGNALS[s][0]}</span>`).join("");
 const $ = id => document.getElementById(id);
 
 let S = null, busy = false, startT = 0, timerI = null, lastLead = {};
@@ -230,6 +251,21 @@ function renderLead(lead, score, updates={}){
   $("next").textContent = score.next_action ? "Next: " + score.next_action : "Next best action will appear here.";
   if (lead.consultation_slot){ $("booking").style.display="block";
     $("booking").textContent = `✓ Consultation booked · ${lead.consultation_slot} · ${fmt("consultation_mode", lead.consultation_mode)}`; }
+  $("sigs").innerHTML = sigChips(lead.signals) || `<span class="small">None picked up yet</span>`;
+}
+
+// ---------- end-of-call sales brief ----------
+function renderBrief(b){
+  const list = (title, items) => items && items.length ? `<h3>${title}</h3><ul>${items.map(i=>`<li>${esc(i)}</li>`).join("")}</ul>` : "";
+  $("brief").innerHTML = `
+    <div class="bh"><b>Sales brief</b><span class="pri" ${b.tier==="Hot"?"":'style="background:var(--bg);color:var(--muted)"'}>${esc(b.priority)}</span><span class="small">${esc(b.headline)}${b.lead_id?" · "+esc(b.lead_id):""}</span></div>
+    <p>${esc(b.profile)}</p>
+    ${b.booking ? `<h3>Booked</h3><p>${esc(b.booking)}</p>` : ""}
+    ${list("Customer concerns", b.objections)}
+    ${list("Questions they asked", b.customer_questions)}
+    ${list("Talking points for the rep", b.talking_points)}
+    ${b.crm_note ? `<h3>CRM note</h3><p style="white-space:pre-wrap">${esc(b.crm_note)}</p>` : ""}`;
+  $("brief").style.display = "block";
 }
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
 
@@ -252,7 +288,7 @@ async function startCall(){
     if(!r.ok) throw new Error((await r.json()).detail || r.statusText);
     S = await r.json();
     $("setup").style.display="none"; $("call").style.display="flex"; $("log").innerHTML="";
-    $("summary").style.display="none"; $("booking").style.display="none";
+    $("brief").style.display="none"; $("booking").style.display="none";
     startT = Date.now(); timerI = setInterval(()=>{const s=Math.floor((Date.now()-startT)/1000);
       $("timer").textContent = String(Math.floor(s/60)).padStart(2,"0")+":"+String(s%60).padStart(2,"0")},1000);
     sys("Call connected");
@@ -308,7 +344,7 @@ function wrapUp(d){
   renderLead(d.lead, d.score);
   sys("Call ended" + (d.lead_id ? ` · saved as ${d.lead_id}` : ""));
   setStatus("Call ended");
-  if (d.summary){ $("summary").style.display="block"; $("summary").textContent = "CRM note\n" + d.summary; }
+  if (d.brief) renderBrief(d.brief);
   $("mic").disabled = true;
   const again = document.createElement("button"); again.className="btn"; again.textContent="New call"; again.style.alignSelf="center";
   again.onclick = ()=>{ $("call").style.display="none"; $("setup").style.display="block"; $("startBtn").disabled=false; $("mic").disabled=false; S=null; };
@@ -405,10 +441,11 @@ async function loadLeads(){
     <td><b>${esc(L.name||"—")}</b><div class="small">${r.lead_id} · ${new Date(r.ended_at).toLocaleString()}</div></td>
     <td><span class="t" style="background:var(--${c}-soft);color:var(--${c})">${r.score.tier}</span><div class="small">${r.score.points}/100</div></td>
     <td>${esc([fmt("bhk",L.bhk), fmt("property_type",L.property_type)].filter(x=>x!=="—").join(" ")||"—")}<div class="small">${esc([L.locality,L.city].filter(Boolean).join(", "))}</div></td>
-    <td>${esc(fmt("scope",L.scope))}<div class="small">${esc(fmt("budget_lakh",L.budget_lakh))}</div></td>
-    <td>${esc(fmt("start_timeline",L.start_timeline))}</td>
+    <td>${esc(fmt("scope",L.scope))}<div class="small">${esc(fmt("budget_lakh",L.budget_lakh))} · ${esc(fmt("start_timeline",L.start_timeline))}</div></td>
+    <td><div class="sigs" style="margin:0;max-width:220px">${sigChips(L.signals) || '<span class="small">—</span>'}</div></td>
     <td>${esc(L.consultation_slot||"—")}<div class="small">${L.consultation_slot?esc(fmt("consultation_mode",L.consultation_mode)):(L.callback_time?"Callback: "+esc(L.callback_time):"")}</div></td>
-    <td class="small" style="max-width:320px">${esc(r.summary||"")}</td></tr>`}).join("")
+    <td style="max-width:340px"><div class="small"><b>${esc((r.brief&&r.brief.priority)||r.score.next_action||"")}</b></div>
+      ${r.brief && r.brief.talking_points && r.brief.talking_points.length ? `<ul class="tp">${r.brief.talking_points.map(t=>`<li>${esc(t)}</li>`).join("")}</ul>` : `<div class="small">${esc(r.summary||"")}</div>`}</td></tr>`}).join("")
     : `<tr><td colspan="7" class="small">No calls yet.</td></tr>`;
 }
 </script>

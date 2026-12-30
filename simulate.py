@@ -37,6 +37,14 @@ PERSONAS = {
                 "only wardrobes, budget not sure maybe 1 lakh. Not keen to book anything now.",
         script=["yeah ok", "2 BHK flat", "under construction", "just wardrobes", "just exploring",
                 "maybe 1 lakh", "I will decide myself", "not now, maybe later. bye"]),
+    "browsing_shopper": dict(
+        expect="Cold", prefill={"name": "Neha", "city": "Hyderabad"}, lang="en-IN",
+        persona="Neha, Hyderabad. On paper a great lead: 3 BHK apartment, keys received, full home, could start within "
+                "a month, budget about 8 lakh, decides herself. But she is really just browsing: she says she is only "
+                "comparing quotes from a few companies, thinks interiors are expensive, and won't book a meeting.",
+        script=["yes", "3 BHK apartment", "got the keys", "full home", "within a month",
+                "maybe 8 lakh, honestly I'm just browsing and comparing quotes, it all seems expensive",
+                "myself", "not now, bye"]),
     "unserviceable": dict(
         expect="Disqualified", prefill={"name": "Ravi"}, lang="hi-IN",
         persona="Ravi, lives in Patna, Bihar. 3 BHK independent house, wants full home interiors soon.",
@@ -94,9 +102,9 @@ def main():
     names = sys.argv[1:] or list(PERSONAS)
     t0, results = time.time(), [run(n, PERSONAS[n], brain, voice) for n in names]
     print("\n" + "-" * 86)
-    print(f"{'persona':16}{'expected':14}{'got':14}{'pts':>5}{'turns':>7}  {'booked':22}result")
+    print(f"{'persona':18}{'expected':14}{'got':14}{'pts':>5}{'turns':>7}  {'booked':22}result")
     for r in results:
-        print(f"{r['persona']:16}{r['expected']:14}{r['got']:14}{r['points']:>5}{r['turns']:>7}  "
+        print(f"{r['persona']:18}{r['expected']:14}{r['got']:14}{r['points']:>5}{r['turns']:>7}  "
               f"{r['booked']:22}{'PASS' if r['pass'] else 'FAIL'}")
     passed = sum(r["pass"] for r in results)
     print(f"\n{passed}/{len(results)} personas qualified correctly in {time.time() - t0:.0f}s")

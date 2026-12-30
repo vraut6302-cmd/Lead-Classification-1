@@ -34,6 +34,37 @@ MIN_BUDGET_LAKH = {
 }
 
 
+# Buying signals: HOW the customer talks, not just what they state. The LLM tags them from a
+# fixed vocabulary; the points are set here so every effect on the score is visible and tunable.
+# key: (points, positive?, label shown to the sales team)
+SIGNALS = {
+    "urgent_need":           (5,  True,  "Urgent need"),
+    "asked_buying_question": (5,  True,  "Asked buying questions"),
+    "engaged":               (3,  True,  "Engaged, detailed answers"),
+    "family_aligned":        (3,  True,  "Family already on board"),
+    "competitor_comparing":  (2,  True,  "Comparing with competitors"),
+    "price_concern":         (-5, False, "Price concern"),
+    "evasive":               (-5, False, "Vague or evasive answers"),
+    "just_browsing":         (-8, False, "Just browsing"),
+}
+# Pairs that cannot both be true; the most recent one wins.
+EXCLUSIVE_SIGNALS = [("engaged", "evasive")]
+SIGNAL_CAP = 15          # signals can move the score by at most ±15 points
+LIST_FIELDS = ("signals", "objections", "customer_questions")
+
+
+def merge_signals(current: list[str], new: list[str]) -> list[str]:
+    out = list(current or [])
+    for sig in new or []:
+        for a, b in EXCLUSIVE_SIGNALS:
+            other = b if sig == a else a if sig == b else None
+            if other in out:
+                out.remove(other)
+        if sig not in out:
+            out.append(sig)
+    return out
+
+
 def is_serviceable(city: str | None) -> bool | None:
     if not city:
         return None
@@ -130,11 +161,25 @@ def score_lead(lead: dict, final: bool = True) -> Score:
     if lead.get("consultation_slot"):
         add(5, "design consultation booked")
 
-    s.points = min(s.points, 100)
+    # 8. Buying signals from how the customer spoke (net effect capped at ±SIGNAL_CAP)
+    sig_total = 0
+    for sig in lead.get("signals") or []:
+        if sig in SIGNALS:
+            pts, _, label = SIGNALS[sig]
+            sig_total += pts
+            s.reasons.append(f"{'+' if pts >= 0 else ''}{pts} signal: {label.lower()}")
+    capped = max(-SIGNAL_CAP, min(SIGNAL_CAP, sig_total))
+    if capped != sig_total:
+        s.reasons.append(f"signals capped at {'+' if capped > 0 else ''}{capped}")
+    s.points += capped
+
+    s.points = max(0, min(s.points, 100))
     # Urgency caps: no near-term project means no hot lead, however good the rest looks.
-    if tl == "exploring" and s.points >= 45:
+    browsing = "just_browsing" in (lead.get("signals") or [])
+    if (tl == "exploring" or browsing) and s.points >= 45:
         s.points = 44
-        s.reasons.append("capped at Cold: customer is only exploring")
+        s.reasons.append("capped at Cold: customer is " +
+                         ("only exploring" if tl == "exploring" else "just browsing"))
     elif tl in ("3_6m", "6m_plus") and s.points >= 70:
         s.points = 69
         s.reasons.append("capped at Warm: work starts 3+ months out")

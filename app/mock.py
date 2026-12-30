@@ -10,6 +10,7 @@ import json
 import re
 
 from . import config, scoring
+from .scoring import LIST_FIELDS
 
 QUESTIONS = {
     "city": "Which city is the home in, and which area?",
@@ -85,6 +86,32 @@ def _extract(text: str) -> dict:
         out["consultation_mode"] = "home_visit"
     elif re.search(r"video|online|virtual|zoom|meet call", t):
         out["consultation_mode"] = "virtual"
+
+    # Buying signals (the real model judges these from tone and content; this is a keyword stand-in)
+    signals, objections, questions = [], [], []
+    if re.search(r"urgent|asap|jaldi|quickly|in a hurry|need it fast|immediately", t):
+        signals.append("urgent_need")
+    if re.search(r"\bemi\b|warranty|how long|installation|kitne din|payment|what happens next", t):
+        signals.append("asked_buying_question")
+        questions.append(text.strip().rstrip("?") + "?")
+    if re.search(r"expensive|costly|mehe?nga|too much|discount|budget is tight|afford", t):
+        signals.append("price_concern")
+        objections.append("Worried about the cost")
+    if re.search(r"livspace|design ?cafe|other compan|also talking|comparing|other quotes", t):
+        signals.append("competitor_comparing")
+        objections.append("Comparing quotes with other companies")
+    if re.search(r"just (looking|browsing|exploring)|only checking|sirf dekh", t):
+        signals.append("just_browsing")
+    if re.search(r"(wife|husband) and i|both of us|family is (keen|excited|on board)|hum dono", t):
+        signals.append("family_aligned")
+    if len(t.split()) >= 10 and "just_browsing" not in signals:
+        signals.append("engaged")
+    if signals:
+        out["signals"] = signals
+    if objections:
+        out["objections"] = objections
+    if questions:
+        out["customer_questions"] = questions
     return out
 
 
@@ -116,7 +143,8 @@ class MockBrain:
             return out("No problem at all, sorry to disturb you. Have a lovely day!", ext, "end_call")
 
         # Keep the first answer for each field (a later "maybe later, bye" must not overwrite it).
-        ext = {k: v for k, v in ext.items() if lead.get(k) in (None, "", False) or k == "consultation_mode"}
+        ext = {k: v for k, v in ext.items()
+               if lead.get(k) in (None, "", False) or k == "consultation_mode" or k in LIST_FIELDS}
         merged = {**lead, **ext}
         if scoring.is_serviceable(merged.get("city")) is False:
             return out(f"Thank you! We're not in {merged['city']} yet, but I'll make sure you're "
@@ -126,8 +154,10 @@ class MockBrain:
             return out("You're all set! Have a great day.", ext, "end_call")
 
         missing = [f for f in scoring.REQUIRED_FIELDS if merged.get(f) in (None, "")]
+        ack = ("Good question — the designer will go through that in detail. "
+               if "asked_buying_question" in ext.get("signals", []) else "")
         if missing:
-            return out(QUESTIONS[missing[0]], ext)
+            return out(ack + QUESTIONS[missing[0]], ext)
 
         offered = "Which works" in prev_agent
         if offered:
@@ -149,7 +179,7 @@ class MockBrain:
                            f"A designer from {config.BRAND} will WhatsApp you shortly. Thank you!", ext,
                            "book_slot", pick)
         s1, s2 = slots[0].split("=")[1], slots[1].split("=")[1]
-        return out(f"Great, a designer can help with that. Which works better — {s1} or {s2}? "
+        return out(f"{ack}Great, a designer can help with that. Which works better — {s1} or {s2}? "
                    "And would you prefer our experience centre, a home visit, or a video call?", ext)
 
 

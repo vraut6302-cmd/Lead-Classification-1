@@ -128,8 +128,9 @@ def end_session(session_id: str):
 
 
 @app.get("/api/leads")
-def leads():
-    return store.list_leads()
+def leads(sort: str = "priority"):
+    """sort=priority (Hot first, highest score first — the sales team's call list) or sort=recent."""
+    return store.list_leads(by_priority=(sort != "recent"))
 
 
 @app.get("/api/leads.csv", response_class=PlainTextResponse)
